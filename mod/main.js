@@ -2,14 +2,106 @@ import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import {
   checking, closeOverlay, focused, hc, layout, layouts, nextCommand, openOverlay, panes, props, run,
-  setShared, shared, terminals, theme,
+  setShared, shared, spaces, terminals, theme,
 } from "herdr";
 import {
-  DEFAULT_STEP, SCRATCHPAD_NAME, STEPS, findToggleNodes, parseHcRunAddress, pickLastPane,
-  pickMasterTarget, recordFocus, resolveKey, resolveScratchpadTerminal, runPreset,
+  DEFAULT_STEP, GUARD_KEY, SCRATCHPAD_NAME, STEPS, TILES_KEY, cycleMode, describeTile,
+  detectNewTerminals, findToggleNodes, getTile, parseHcRunAddress, pickLastPane, pickMasterTarget,
+  pruneTiles, recordFocus, resolveKey, resolveScratchpadTerminal, runAutoPlace, runFlip,
+  runMoveToSpace, runPreset, runRelayout, runSmartSplit, runToggleAuto, setTile,
 } from "./logic.js";
 
 const SCRATCH_KEY = "hypr-tiling.scratchpad";
+const TILING_ACTIONS = ["hypr-tiling.flip", "hypr-tiling.mode", "hypr-tiling.split", "hypr-tiling.auto"];
+const AUTO_SETTLE_POLLS = 2;
+
+function makeApi(sleep) {
+  return {
+    run, panes, focused, hc, spaces, sleep, now: Date.now,
+    guard: { get: () => shared(GUARD_KEY) ?? null, set: (g) => setShared(GUARD_KEY, g) },
+  };
+}
+
+function patchTile(tab, patch) {
+  setShared(TILES_KEY, setTile(shared(TILES_KEY) ?? {}, tab, patch));
+}
+
+// Companion tiling commands (flip / mode / split / auto / move-N). Returns a short status.
+async function execTiling(cmd, sleep) {
+  const api = makeApi(sleep);
+  const tab = focused()?.tab;
+  if (cmd === "split") return (await runSmartSplit(api)).status;
+  if (!tab) return "no focused tab";
+  const tile = getTile(shared(TILES_KEY) ?? {}, tab);
+  if (cmd === "flip") {
+    const res = await runFlip(api, { tab, tile });
+    if (res.ok) patchTile(tab, { flipped: res.flipped });
+    return res.status;
+  }
+  if (cmd === "mode") {
+    const mode = cycleMode(tile.mode);
+    const res = await runRelayout(api, { tab, mode, flipped: tile.flipped });
+    if (res.ok) patchTile(tab, { mode });
+    return res.status;
+  }
+  if (cmd === "auto") {
+    const res = await runToggleAuto(api, { tab, tile });
+    patchTile(tab, { auto: res.auto });
+    return res.status;
+  }
+  const n = Number(cmd.slice("move-".length));
+  return (await runMoveToSpace(api, n)).status;
+}
+
+// Most recently focused terminal in `tab` other than `exclude` (history is pane ids, MRU first).
+function lastTerminalIn(history, allPanes, tab, exclude) {
+  for (const id of history ?? []) {
+    const p = allPanes.find((x) => x.pane === id);
+    if (p && p.tab === tab && p.terminal != null && p.terminal !== exclude) return p.terminal;
+  }
+  return undefined;
+}
+
+// Auto-retile poll: place terminals created outside our own ops per their tab's tile state.
+async function autoRetileLoop(view, cx) {
+  const api = makeApi((ms) => cx.sleep(ms));
+  let pending = [];
+  for (;;) {
+    await cx.sleep(250);
+    const all = panes();
+    const tiles = shared(TILES_KEY) ?? {};
+    if (all.length) {
+      const pruned = pruneTiles(tiles, all.map((p) => p.tab));
+      if (Object.keys(pruned).length !== Object.keys(tiles).length) setShared(TILES_KEY, pruned);
+    }
+    if (!Object.values(shared(TILES_KEY) ?? {}).some((t) => t?.auto)) {
+      view.known = {};
+      pending = [];
+      await cx.sleep(500);
+      continue;
+    }
+    const { fresh, nextKnown } = detectNewTerminals(view.known ?? {}, all, shared(GUARD_KEY), Date.now());
+    view.known = nextKnown;
+    for (const f of fresh) pending.push({ ...f, seen: 0 });
+    pending = pending.filter((p) => all.some((x) => x.tab === p.tab && x.terminal === p.terminal));
+    for (const p of pending) p.seen += 1;
+    const next = [];
+    for (const p of pending) {
+      if (p.seen < AUTO_SETTLE_POLLS) { next.push(p); continue; }
+      const tile = getTile(shared(TILES_KEY) ?? {}, p.tab);
+      if (!tile.auto) continue;
+      const res = await runAutoPlace(api, {
+        tab: p.tab,
+        newTerminal: p.terminal,
+        tile,
+        lastFocused: lastTerminalIn(view.history, panes(), p.tab, p.terminal),
+      });
+      if (res.reason === "busy") { next.push(p); continue; }
+      if (!res.skipped) view.lastAction = res.status;
+    }
+    pending = next;
+  }
+}
 
 // layouts() returns string[]; active layout is stored in shared("layout").
 function readLayouts() {
@@ -93,6 +185,14 @@ const PRESET_ROWS = [
   ["C", "three columns", "C"],
 ];
 
+const TILING_ROWS = [
+  ["Alt+Shift+T  r", "flip layout", "r"],
+  ["Alt+Shift+E  e", "cycle mode", "e"],
+  ["Alt+Shift+Enter  i", "smart split", "i"],
+  ["a", "auto-retile", "a"],
+  ["Alt+Shift+1..9", "move to space N", null],
+];
+
 const PANES = [
   ["h j k l", "resize pane", "h"],
   ["H J K L", "swap pane", "H"],
@@ -135,12 +235,16 @@ export default class HyprTiling extends View {
           if (cmd === "master") status = execMaster(this.history);
           else if (cmd === "last") status = execLast(this.history);
           else if (cmd === "scratchpad") status = await toggleScratchpad();
+          else if (cmd === "flip" || cmd === "mode" || cmd === "split" || cmd === "auto" || /^move-[1-9]$/.test(cmd)) {
+            status = await execTiling(cmd, (ms) => cx.sleep(ms));
+          }
           else if (typeof cmd === "string" && cmd.startsWith("preset-")) {
             status = await execPreset(cmd.slice("preset-".length), (ms) => cx.sleep(ms));
           }
           if (status) this.lastAction = status;
         }
       });
+      cx.spawn((cx) => autoRetileLoop(this, cx));
       return;
     }
     this.handle = cx.focus_handle();
@@ -176,6 +280,11 @@ export default class HyprTiling extends View {
       let failed = false;
       try { run("hypr-tiling.last"); } catch { failed = true; }
       this.lastAction = failed ? "last pane failed" : "last pane";
+    } else if (TILING_ACTIONS.includes(res.action)) {
+      // Tiling ops run in the companion (relayout outlives the HUD).
+      let failed = false;
+      try { run(res.action); } catch { failed = true; }
+      this.lastAction = failed ? `${res.action.slice("hypr-tiling.".length)} failed` : `${res.action.slice("hypr-tiling.".length)}...`;
     } else if (res.action === "hypr-tiling.scratchpad") {
       this.applyAsync(res, cx, () => toggleScratchpad());
       return;
@@ -328,9 +437,14 @@ export default class HyprTiling extends View {
     for (const [keys, desc, key] of PRESET_ROWS) {
       panels.child(row(keys, desc, fire(key)));
     }
+    panels.child(div().text_color(c.muted).mt(6).child("TILING"));
+    for (const [keys, desc, key] of TILING_ROWS) {
+      panels.child(row(keys, desc, key ? fire(key) : () => {}));
+    }
 
+    const tile = getTile(shared(TILES_KEY) ?? {}, focused()?.tab);
     const footer = div().text_color(c.muted)
-      .child(`last: ${this.lastAction ?? "-"}`);
+      .child(`tile: ${describeTile({ ...tile, auto: false })} · auto ${tile.auto ? "on" : "off"}   last: ${this.lastAction ?? "-"}`);
 
     return v_flex()
       .id("hypr-tiling")
