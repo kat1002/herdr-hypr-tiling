@@ -1,0 +1,40 @@
+{
+  "global": {
+    "alt-1": "space.select:1",
+    "alt-2": "space.select:2",
+    "alt-3": "space.select:3",
+    "alt-4": "space.select:4",
+    "alt-5": "space.select:5",
+    "alt-6": "space.select:6",
+    "alt-7": "space.select:7",
+    "alt-8": "space.select:8",
+    "alt-9": "space.select:9",
+    "alt-h": "pane.go:left",
+    "alt-j": "pane.go:down",
+    "alt-k": "pane.go:up",
+    "alt-l": "pane.go:right",
+    "alt-left": "pane.go:left",
+    "alt-right": "pane.go:right",
+    "alt-shift-h": "pane.swap:left",
+    "alt-shift-j": "pane.swap:down",
+    "alt-shift-k": "pane.swap:up",
+    "alt-shift-l": "pane.swap:right",
+    "alt-[": "tab.prev",
+    "alt-]": "tab.next",
+    "alt-r": "mod.open:hypr-tiling",
+    "alt-f": "pane.zoom",
+    "alt-q": "pane.close",
+    "alt-v": "pane.split:right",
+    "alt-s": "pane.split:down",
+    "alt-g": "layout.switch",
+    "alt-m": "hypr-tiling.master",
+    "alt-o": "hypr-tiling.last",
+    "alt--": "hypr-tiling.scratchpad",
+    "alt-shift-m": "hypr-tiling.preset-master-stack",
+    "alt-shift-g": "hypr-tiling.preset-grid",
+    "alt-shift-c": "hypr-tiling.preset-three-columns"
+  },
+  "mod:hypr-tiling": {
+    "alt-r": "hypr-tiling.close"
+  }
+}

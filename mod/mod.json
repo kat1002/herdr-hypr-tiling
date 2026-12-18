@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "title": "Hypr Tiling",
+  "overlay": { "kind": "popup", "at": "top", "offset": 56, "width": 560, "height": 500 },
+  "palette": [
+    {
+      "title": "Hypr Tiling: open submap HUD",
+      "command": "mod.open",
+      "args": { "name": "hypr-tiling" },
+      "words": "hyprland tiling resize swap split layout submap"
+    }
+  ]
+}
